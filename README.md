@@ -21,50 +21,109 @@ detector 框太鬆時裁切圖會混入車身字樣（如車型徽章），所�
 
 環境：Windows、Python 3.11、RTX 3080（10GB）。
 注意：專案資料夾路徑不要有中文，ultralytics 讀 data.yaml 路徑會解析錯誤。
+以下指令一次跑一行，跑完看結果再跑下一行。
 
-1. 安裝（GPU 版 torch 先裝，避免被 ultralytics 拉成 CPU 版）
+### 1. 安裝套件
+
+先裝 GPU 版 torch，避免之後被 ultralytics 拉成 CPU 版：
 
 ```
 python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+```
+
+這行從 PyTorch 官方 cu124 來源安裝支援 CUDA 的 torch 和 torchvision，
+訓練時才能用 RTX 3080 加速。`python -m pip` 是確保裝進目前這個 Python 環境。
+
+再裝其他套件：
+
+```
 python -m pip install ultralytics huggingface_hub pillow opencv-python-headless rapidocr-onnxruntime
+```
+
+這行安裝 YOLO 訓練框架（ultralytics）、資料集下載工具（huggingface_hub）、
+圖片處理（pillow、opencv）和 OCR 引擎（rapidocr-onnxruntime）。
+
+驗證 GPU 有被抓到：
+
+```
 python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
 
-最後一行要印出帶 `+cu124` 的版本、`True` 和顯卡型號。
+這行印出 torch 版本、CUDA 是否可用、顯卡型號。
+正確結果要看到帶 `+cu124` 的版本、`True` 和 `NVIDIA GeForce RTX 3080`。
 
-2. 下載並整理資料集（TLPD，台灣車牌，MIT 授權；中斷可重跑接續）
+### 2. 下載並整理 TLPD 資料集
 
 ```
 python prepare_dataset.py
 ```
 
-3. 訓練 YOLO11n detector（50 epochs，imgsz 640，batch 16，early stop patience 15）
+這行下載 TLPD 台灣車牌資料集（MIT 授權），把 polygon 標註轉成 YOLO bbox 格式，
+切成 train 2,578 / val 454，寫出 `dataset/data.yaml`。中斷可重跑接續下載。
+
+### 3. 訓練 detector（v1，只用 TLPD）
 
 ```
 python train.py
 ```
 
-CUDA OOM 時降 batch：`python train.py --batch 8`。
-訓練中斷接續：`yolo train resume model=runs/detect/runs/plate-detector/weights/last.pt`
-（直接重跑 train.py 會從頭來）。
+這行用 YOLO11n 預訓練權重 fine-tune 車牌 detector：
+50 epochs、imgsz 640、batch 16、early stop patience 15。
+開跑前會檢查 GPU，抓不到會停下警告，不會默默用 CPU 訓。
+訓完權重在 `runs/detect/runs/plate-detector/weights/best.pt`。
 
-4. 完整辨識一張照片（框車牌＋讀字）
+CUDA OOM（顯卡記憶體不足）時，改用較小 batch 重跑：
+
+```
+python train.py --batch 8
+```
+
+這行把一次餵給模型的圖片從 16 張降到 8 張，記憶體用量減半，速度稍慢。
+
+訓練中斷要接續時，不要重跑 train.py（會從頭來），用 resume：
+
+```
+yolo train resume model=runs/detect/runs/plate-detector/weights/last.pt
+```
+
+這行從上次存的 last.pt 繼續訓練，epoch 數和 optimizer 狀態都接得上。
+
+### 4. 辨識一張照片
 
 ```
 python read_plate.py 照片.jpg
 ```
 
-標註圖和裁切圖存到 `detect_out/`，終端印 OCR 原始結果、校正後結果與其他候選。
-指定其他權重（例如 v2）加 `--weights 路徑`。
+這行跑完整 pipeline：detector 框車牌、裁切、RapidOCR 讀字、台灣格式校正。
+終端印 OCR 原始結果、校正後結果與其他候選；標註圖和裁切圖存到 `detect_out/`。
 
-5. 量測完整 pipeline 準確率（TLPD val，檔名當 ground truth）
+指定其他權重（例如 v2）測同一張照片：
+
+```
+python read_plate.py --weights runs/detect/runs/plate-detector-v2/weights/best.pt 照片.jpg
+```
+
+這行跟上一行做同一件事，差別是 `--weights` 指定用 v2 的 detector 權重，
+用來跟 v1 在同一張照片上 A/B 比較框的位置。
+
+### 5. 量測準確率（baseline）
 
 ```
 python evaluate.py --limit 50
 ```
 
+這行用 TLPD val 前 50 張跑完整 pipeline，檔名當正確答案，
 印 detector 抓到框比例、整牌完全正確率、字元準確率與失敗案例。
-同樣可用 `--weights` 指定要測的權重，做 v1/v2 A/B 比較。
+v1 baseline 結果：detector 50/50、整牌正確 35/50（70%）。
+
+測 v2 權重跑同一套：
+
+```
+python evaluate.py --limit 50 --weights runs/detect/runs/plate-detector-v2/weights/best.pt
+```
+
+這行跟上一行測同一批 50 張，差別只在 detector 權重換成 v2，
+數字直接跟 v1 baseline 對照，看有沒有退步。
 
 ## 多資料集重訓（v2）
 
@@ -74,23 +133,39 @@ polygon 標註；頁面未標示授權，僅供本機學習、勿再散布）和
 keremberke 國外車牌 VRP（Hugging Face，8,823 張，COCO bbox）。
 下載總量約 440MB，存在 `multi_raw/`，中斷重跑會跳過已下載檔案。
 
+先裝合併資料需要的套件：
+
 ```
 python -m pip install pyarrow huggingface_hub
+```
+
+這行安裝讀 parquet 格式的 pyarrow（EZCon 資料是 parquet）和下載工具 huggingface_hub。
+
+下載並合併三個資料集：
+
+```
 python prepare_multi.py
+```
+
+這行下載 EZCon 和 VRP，連同本機既有的 TLPD 一起轉成 YOLO 格式，
+輸出到 `dataset_multi/`，並印出各來源數量。預期結果：
+train 13,536（TLPD 2,578 + EZCon 3,017 + VRP 7,941）、
+val 454（TLPD val 原封不動，重訓前後同一份考卷）、
+test_extra 1,218（EZCon test + VRP test 留作額外檢查，不參與訓練/val）。
+
+用合併資料開訓 v2：
+
+```
 python train.py --data dataset_multi/data.yaml --name plate-detector-v2
 ```
 
-合併後預期數量（實際以腳本印出為準，標註異常會跳過）：
-train 約 13,536 張（TLPD 2,578 + EZCon 3,017 + VRP 7,941）、
-val 454 張（TLPD val 原封不動，重訓前後同一份考卷）、
-test_extra 1,218 張（EZCon test + VRP test 留作額外檢查，不參與訓練/val）。
-新 run 名稱 `plate-detector-v2` 不會覆蓋舊的 `plate-detector/best.pt`，舊權重保留當對照。
+這行跟 v1 訓練同一支腳本，`--data` 指定改用合併資料集，
+`--name plate-detector-v2` 讓輸出存到新資料夾，不覆蓋舊的 `plate-detector/best.pt`，
+舊權重保留當對照。步數約 v1 的 5.25 倍，50 epochs 約 1 小時 45 分。
 
 比較程序：訓練完先看 val mAP（同 TLPD val，對照 v1 的 mAP@0.5:0.95 = 0.9599），
-再用同樣的實拍照片（尤其夜間那張）檢查框有沒有變緊；
-`evaluate.py --limit 50 --weights runs/detect/runs/plate-detector-v2/weights/best.pt`
-跑同一套比整牌正確率（v1 baseline：detector 50/50、整牌正確 35/50 = 70%）。
-`read_plate.py` 同樣用 `--weights` 指定 v2 權重測實拍照片。
+再用上面第 4、5 步的 `--weights` 指令，用同樣的實拍照片（尤其夜間那張）
+檢查框有沒有變緊、用同一套 evaluate 比整牌正確率。
 確認 v2 比較好之後再切換預設權重，不要直接覆蓋舊權重。
 
 ## 檔案
@@ -174,3 +249,5 @@ test_extra 1,218 張（EZCon test + VRP test 留作額外檢查，不參與訓�
 
 每次功能或腳本變更，push / PR 前同步更新本 README（用法、進度紀錄、待辦），
 跟程式碼同一個 push / PR 送出，不留過期文件。
+指令一律一行一個 code block，下面接說明這行在做什麼、預期看到什麼結果，
+不要把多行指令塞在同一個 block 裡。
