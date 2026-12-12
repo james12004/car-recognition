@@ -5,9 +5,14 @@
 ## Pipeline
 
 ```
-照片 -> YOLO11n detector 框車牌 -> 裁切（外擴 8%）-> 放大 2 倍
-     -> RapidOCR 讀字 -> 格式校正（依位置修 O/0、B/8 等混淆字）-> ABC-1234
+照片 -> YOLO11n detector 框車牌 -> 裁切（外擴 8%）-> 加白邊 / 多種前處理
+     -> RapidOCR 讀字（段落依 x 排序，子集當候選）-> 格式校正 -> ABC-1234
 ```
+
+OCR 段落注意事項（實測踩過的坑）：RapidOCR 回傳段落順序不是閱讀順序，
+拼接前要依 x 座標排序；字元貼著裁切邊緣時文字偵測容易漏段，加白邊較穩；
+detector 框太鬆時裁切圖會混入車身字樣（如車型徽章），所以段落子集也當候選，
+用台灣車牌格式吻合度挑真正的車牌段。
 
 拆成偵測＋辨識兩段是業界標準做法：找位置和讀字是兩個不同性質的問題，
 裁切後的車牌佔滿畫面、大小固定，OCR 才好讀。
@@ -49,8 +54,17 @@ CUDA OOM 時降 batch：`python train.py --batch 8`。
 python read_plate.py 照片.jpg
 ```
 
-標註圖和裁切圖存到 `detect_out/`，終端印 OCR 原始結果與校正後結果。
-只想看框不讀字用 `python detect.py 照片.jpg`。
+標註圖和裁切圖存到 `detect_out/`，終端印 OCR 原始結果、校正後結果與其他候選。
+指定其他權重（例如 v2）加 `--weights 路徑`。
+
+5. 量測完整 pipeline 準確率（TLPD val，檔名當 ground truth）
+
+```
+python evaluate.py --limit 50
+```
+
+印 detector 抓到框比例、整牌完全正確率、字元準確率與失敗案例。
+同樣可用 `--weights` 指定要測的權重，做 v1/v2 A/B 比較。
 
 ## 多資料集重訓（v2）
 
@@ -74,18 +88,21 @@ test_extra 1,218 張（EZCon test + VRP test 留作額外檢查，不參與訓�
 
 比較程序：訓練完先看 val mAP（同 TLPD val，對照 v1 的 mAP@0.5:0.95 = 0.9599），
 再用同樣的實拍照片（尤其夜間那張）檢查框有沒有變緊；
-`evaluate.py` 也用同一套跑一次比整牌正確率。
-注意 `read_plate.py` / `evaluate.py` 目前仍讀舊 `best.pt` 路徑，
-確認 v2 比較好之後再切換過去，不要直接覆蓋舊權重。
+`evaluate.py --limit 50 --weights runs/detect/runs/plate-detector-v2/weights/best.pt`
+跑同一套比整牌正確率（v1 baseline：detector 50/50、整牌正確 35/50 = 70%）。
+`read_plate.py` 同樣用 `--weights` 指定 v2 權重測實拍照片。
+確認 v2 比較好之後再切換預設權重，不要直接覆蓋舊權重。
 
 ## 檔案
 
 - `prepare_dataset.py`：下載 TLPD，LabelMe polygon 轉 YOLO bbox，切 train/val，寫 data.yaml（相對路徑）
 - `prepare_multi.py`：TLPD + EZCon + VRP 合併成 `dataset_multi/`（YOLO 格式，val 保留 TLPD val）
-- `train.py`：訓練 detector，開跑前檢查 GPU（抓不到會停下警告），跑完印 mAP/precision/recall
-- `read_plate.py`：完整 pipeline，detector 裁切 + RapidOCR + 台灣格式校正
-- `detect.py`：只框車牌並裁切，不讀字
-- `recognize.py` / `make_samples.py`：最初的通用 OCR 範例（合成車牌圖）
+- `train.py`：訓練 detector，開跑前檢查 GPU（抓不到會停下警告），跑完印 mAP/precision/recall；
+  `--data` 指定 data.yaml、`--name` 指定 run 名稱（重訓用新名稱避免覆蓋舊權重）
+- `read_plate.py`：完整 pipeline，detector 裁切 + RapidOCR（段落排序/子集候選/多前處理）+ 台灣格式校正；
+  `--weights` 指定 detector 權重
+- `evaluate.py`：TLPD val 量測完整 pipeline（detector 命中率、整牌正確率、字元準確率、失敗案例）；
+  `--limit` 限制張數、`--weights` 指定權重
 
 資料集、訓練輸出、權重檔不進 repo（見 .gitignore），clone 後跑 prepare + train 重建。
 
@@ -127,9 +144,27 @@ test_extra 1,218 張（EZCon test + VRP test 留作額外檢查，不參與訓�
   推論 2.6ms/張。TLPD 車牌大而清楚、拍攝條件一致，數字飽和屬預期；
   證明 pipeline 通、模型學會了，不證明實拍場景（遠距離、斜角、夜間、機車牌）同樣準。
 - 2026-12-12：`read_plate.py` 完整 pipeline 完成（裁切＋RapidOCR＋格式校正）。
+- 2026-12-12：實拍測試發現 OCR 三個問題並修復：段落未依 x 排序導致順序錯亂、
+  字元貼邊漏段（加白邊＋多前處理 variant 挑最佳候選）、格式校正不支援數字在前的機車牌格式。
+  雲端 TLPD val 前 30 張整牌正確由舊法 9/30 提升到 21/30。
+- 2026-12-12：夜間實拍 detector 框太鬆（幾乎整台車寬，混入尾燈/徽章/logo），
+  同分布 val 框很緊，判定為分布外 generalization gap，不是 underfitting。
+  Pipeline 先補強：OCR 段落子集當候選，徽章文字不再污染結果。
+- 2026-12-12：baseline 量測（本機，`evaluate.py --limit 50`，v1 權重）：
+  detector 50/50、**整牌完全正確 35/50（70.0%）**、字元準確率 82.7%（逐位置對齊，會低估）。
+  失敗多為 OCR 層：開頭多讀字元、單字元混淆（M/N、W/R）、漏字；
+  另有一例格式校正把正確讀數改錯（特殊格式不在假設清單內）。
+- 2026-12-12：多資料集重訓（v2）腳本完成：`prepare_multi.py` 合併 TLPD + EZCon + VRP，
+  `train.py --data/--name`、`read_plate.py`/`evaluate.py --weights` 供 A/B 比較。待本機下載合併後開訓。
 
 ## 待辦
 
-- [ ] 實拍照片壓力測試：遠距離、斜角、夜間、機車牌，分開判斷是 detector 還是 OCR 出錯
-- [ ] 量 OCR baseline 準確率，決定是否訓練專門字元 recognizer
-- [ ] 視壓力測試結果補資料（自拍標註或 CCPD 預訓練）再 fine-tune
+- [ ] 跑 `prepare_multi.py` 確認合併數量，開訓 v2（`plate-detector-v2`）
+- [ ] v2 驗收：TLPD val mAP 不退步、夜間實拍框變緊、`evaluate.py --limit 50` 整牌正確率對照 70%
+- [ ] OCR 改善：開頭多讀字元的候選修剪、格式校正副作用，之後評估專門字元 recognizer
+- [ ] 更多實拍壓力測試：遠距離、斜角、夜間、機車牌；視結果補 CCPD 或自拍標註資料
+
+## 維護規則
+
+每次功能或腳本變更，push / PR 前同步更新本 README（用法、進度紀錄、待辦），
+跟程式碼同一個 push / PR 送出，不留過期文件。
