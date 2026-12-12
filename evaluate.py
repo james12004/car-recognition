@@ -8,6 +8,7 @@ val 切分用跟 prepare_dataset.py 相同的 seed 重現，確保測的是 dete
 用法（在專案資料夾裡）：
     python evaluate.py            # 測全部 val 454 張
     python evaluate.py --limit 50 # 先測 50 張看速度
+    python evaluate.py --weights runs/detect/runs/plate-detector-v2/weights/best.pt
 """
 import argparse
 import json
@@ -61,12 +62,21 @@ def ground_truth(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--weights", default="",
+                        help="detector 權重路徑（預設用 plate-detector/best.pt）")
     args = parser.parse_args()
 
-    weights = next((w for w in WEIGHTS_CANDIDATES if Path(w).exists()), None)
-    if weights is None:
-        print("找不到 best.pt，請先跑 python train.py")
-        return
+    if args.weights:
+        weights = args.weights if Path(args.weights).exists() else None
+        if weights is None:
+            print("找不到指定的權重:", args.weights)
+            return
+    else:
+        weights = next((w for w in WEIGHTS_CANDIDATES if Path(w).exists()), None)
+        if weights is None:
+            print("找不到 best.pt，請先跑 python train.py")
+            return
+    print("weights:", weights)
     if not (ROOT / "tlpd_raw" / "images").exists():
         print("找不到 tlpd_raw，請先跑 python prepare_dataset.py")
         return

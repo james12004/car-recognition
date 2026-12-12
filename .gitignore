@@ -1,0 +1,11 @@
+venv/
+tmp/
+dataset/
+dataset_multi/
+tlpd_raw/
+multi_raw/
+runs/
+detect_out/
+*.pt
+__pycache__/
+sample*.jpg

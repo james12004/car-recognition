@@ -52,9 +52,36 @@ python read_plate.py 照片.jpg
 標註圖和裁切圖存到 `detect_out/`，終端印 OCR 原始結果與校正後結果。
 只想看框不讀字用 `python detect.py 照片.jpg`。
 
+## 多資料集重訓（v2）
+
+只用 TLPD 訓的 detector 在同分布照片上框很緊，但夜間/反光等分布外照片框會太鬆。
+v2 把另外兩個資料集合進來重訓：EZCon 台灣車牌（Hugging Face，3,353 張，
+polygon 標註；頁面未標示授權，僅供本機學習、勿再散布）和
+keremberke 國外車牌 VRP（Hugging Face，8,823 張，COCO bbox）。
+下載總量約 440MB，存在 `multi_raw/`，中斷重跑會跳過已下載檔案。
+
+```
+python -m pip install pyarrow huggingface_hub
+python prepare_multi.py
+python train.py --data dataset_multi/data.yaml --name plate-detector-v2
+```
+
+合併後預期數量（實際以腳本印出為準，標註異常會跳過）：
+train 約 13,536 張（TLPD 2,578 + EZCon 3,017 + VRP 7,941）、
+val 454 張（TLPD val 原封不動，重訓前後同一份考卷）、
+test_extra 1,218 張（EZCon test + VRP test 留作額外檢查，不參與訓練/val）。
+新 run 名稱 `plate-detector-v2` 不會覆蓋舊的 `plate-detector/best.pt`，舊權重保留當對照。
+
+比較程序：訓練完先看 val mAP（同 TLPD val，對照 v1 的 mAP@0.5:0.95 = 0.9599），
+再用同樣的實拍照片（尤其夜間那張）檢查框有沒有變緊；
+`evaluate.py` 也用同一套跑一次比整牌正確率。
+注意 `read_plate.py` / `evaluate.py` 目前仍讀舊 `best.pt` 路徑，
+確認 v2 比較好之後再切換過去，不要直接覆蓋舊權重。
+
 ## 檔案
 
 - `prepare_dataset.py`：下載 TLPD，LabelMe polygon 轉 YOLO bbox，切 train/val，寫 data.yaml（相對路徑）
+- `prepare_multi.py`：TLPD + EZCon + VRP 合併成 `dataset_multi/`（YOLO 格式，val 保留 TLPD val）
 - `train.py`：訓練 detector，開跑前檢查 GPU（抓不到會停下警告），跑完印 mAP/precision/recall
 - `read_plate.py`：完整 pipeline，detector 裁切 + RapidOCR + 台灣格式校正
 - `detect.py`：只框車牌並裁切，不讀字

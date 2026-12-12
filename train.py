@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""訓練 YOLO 車牌 detector：YOLO11n fine-tune，TLPD 資料集。
+"""訓練 YOLO 車牌 detector：YOLO11n fine-tune。
 
 用法（在專案資料夾裡）：
-    python train.py            # 完整訓練 50 epochs
+    python train.py            # TLPD，完整訓練 50 epochs
     python train.py --epochs 3 # smoke test
+    python train.py --data dataset_multi/data.yaml --name plate-detector-v2
+                               # 多資料集重訓（先跑 prepare_multi.py），
+                               # 新 run 名稱不覆蓋舊 best.pt
 """
 import argparse
 import sys
@@ -18,7 +21,12 @@ def main():
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--batch", type=int, default=16)
     parser.add_argument("--model", default="yolo11n.pt")
+    parser.add_argument("--data", default="dataset/data.yaml",
+                        help="data.yaml 路徑（多資料集用 dataset_multi/data.yaml）")
+    parser.add_argument("--name", default="plate-detector",
+                        help="run 名稱（重訓用新名稱，避免覆蓋舊 best.pt）")
     args = parser.parse_args()
+    print("data:", args.data, " run name:", args.name)
 
     if torch.cuda.is_available():
         device = 0
@@ -32,14 +40,14 @@ def main():
 
     model = YOLO(args.model)  # COCO pretrained，自動下載
     model.train(
-        data="dataset/data.yaml",
+        data=args.data,
         device=device,
         epochs=args.epochs,
         imgsz=args.imgsz,
         batch=args.batch,
         patience=15,          # 15 epochs 沒進步就 early stop
         project="runs",
-        name="plate-detector",
+        name=args.name,
         exist_ok=True,
     )
     metrics = model.val()
@@ -47,7 +55,7 @@ def main():
     print("mAP@0.5:0.95:", round(float(metrics.box.map), 4))
     print("precision   :", round(float(metrics.box.mp), 4))
     print("recall      :", round(float(metrics.box.mr), 4))
-    print("best weights: runs/detect/runs/plate-detector/weights/best.pt")
+    print("best weights: runs/detect/runs/%s/weights/best.pt" % args.name)
 
 
 if __name__ == "__main__":

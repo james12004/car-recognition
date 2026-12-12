@@ -4,6 +4,7 @@
 用法（在專案資料夾裡）：
     python read_plate.py 照片.jpg
     python read_plate.py 照片1.jpg 照片2.jpg ...
+    python read_plate.py --weights runs/detect/runs/plate-detector-v2/weights/best.pt 照片.jpg
 
 輸出每張圖抓到的車牌框、OCR 原始結果、校正後結果。
 標註圖和裁切圖存到 detect_out/。
@@ -17,6 +18,7 @@ OCR 注意事項（實測踩過的坑）：
 - detector 框太鬆（夜間/反光等分布外場景）時裁切圖會混入車身字樣，
   所以段落子集也當候選，避免徽章/logo 文字污染結果。
 """
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -180,21 +182,30 @@ def ocr_plate(ocr, crop):
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("用法: python read_plate.py 照片.jpg [照片2.jpg ...]")
-        sys.exit(1)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--weights", default="",
+                        help="detector 權重路徑（預設用 plate-detector/best.pt）")
+    parser.add_argument("photos", nargs="+", help="照片路徑")
+    args = parser.parse_args()
 
-    weights = next((w for w in WEIGHTS_CANDIDATES if Path(w).exists()), None)
-    if weights is None:
-        print("找不到 best.pt，請先跑 python train.py")
-        sys.exit(1)
+    if args.weights:
+        weights = args.weights if Path(args.weights).exists() else None
+        if weights is None:
+            print("找不到指定的權重:", args.weights)
+            sys.exit(1)
+    else:
+        weights = next((w for w in WEIGHTS_CANDIDATES if Path(w).exists()), None)
+        if weights is None:
+            print("找不到 best.pt，請先跑 python train.py")
+            sys.exit(1)
+    print("weights:", weights)
 
     model = YOLO(weights)
     ocr = RapidOCR()
     out_dir = Path("detect_out")
     out_dir.mkdir(exist_ok=True)
 
-    for path in sys.argv[1:]:
+    for path in args.photos:
         img = cv2.imread(path)
         if img is None:
             print(path, "讀不到圖片，跳過")
