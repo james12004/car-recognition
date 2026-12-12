@@ -19,7 +19,7 @@ import cv2
 from rapidocr_onnxruntime import RapidOCR
 from ultralytics import YOLO
 
-from read_plate import correct, normalize
+from read_plate import normalize, ocr_plate
 
 ROOT = Path(__file__).parent
 WEIGHTS_CANDIDATES = [
@@ -94,11 +94,8 @@ def main():
         mx = int((x2 - x1) * 0.08)
         my = int((y2 - y1) * 0.08)
         crop = img[max(0, y1 - my):y2 + my, max(0, x1 - mx):x2 + mx]
-        big = cv2.resize(crop, None, fx=2, fy=2,
-                         interpolation=cv2.INTER_CUBIC)
-        ocr_result, _ = ocr(big)
-        raw = "".join(r[1] for r in ocr_result) if ocr_result else ""
-        pred = normalize(correct(raw))
+        raw, _score, corrected, _candidates = ocr_plate(ocr, crop)
+        pred = normalize(corrected)
         n_chars += len(gt)
         n_chars_ok += sum(1 for a, b in zip(pred, gt) if a == b)
         if pred == gt:

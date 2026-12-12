@@ -7,6 +7,13 @@
 
 輸出每張圖抓到的車牌框、OCR 原始結果、校正後結果。
 標註圖和裁切圖存到 detect_out/。
+
+OCR 注意事項（實測踩過的坑）：
+- RapidOCR 回傳的文字段落順序不保證由左到右，拼接前必須依 x 座標排序，
+  不然會讀出 EWA5 這種順序錯亂的結果（實際是 572-EWA）。
+- 字元貼著裁切圖邊緣時，文字偵測容易漏段或切段；加白邊再 OCR 明顯較穩。
+- 不同縮放/二值化前處理各有勝負，所以跑多個 variant，
+  再用「台灣車牌格式吻合度 + OCR 信心」挑最佳候選。
 """
 import re
 import sys
@@ -22,9 +29,23 @@ WEIGHTS_CANDIDATES = [
 ]
 
 # OCR 常見混淆字，依車牌格式位置校正用
-LETTER_FIX = {"0": "O", "1": "I", "8": "B", "5": "S", "2": "Z"}
+LETTER_FIX = {"0": "O", "1": "I", "8": "B", "5": "S", "2": "Z",
+              "4": "A", "6": "G", "7": "T"}
 DIGIT_FIX = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1",
-             "Z": "2", "S": "5", "B": "8", "G": "6"}
+             "Z": "2", "S": "5", "B": "8", "G": "6", "A": "4", "T": "7"}
+
+# 台灣車牌格式：(前段字數, 後段字數, 前段是否英文)
+# 汽車 ABC-1234 / AB-1234；機車 ABC-1234 / ABC-123 / 123-ABC 等。
+# 只列真實存在的格式，格式先驗才不會把多讀的字元也當合理結果。
+PATTERNS = [
+    (3, 4, True),    # ABC-1234
+    (2, 4, True),    # AB-1234
+    (3, 3, True),    # ABC-123
+    (3, 3, False),   # 123-ABC
+    (2, 3, True),    # AB-123
+    (3, 2, False),   # 123-AB
+    (4, 2, False),   # 1234-AB
+]
 
 
 def normalize(raw):
@@ -32,27 +53,118 @@ def normalize(raw):
     return re.sub(r"[^A-Za-z0-9]", "", raw).upper()
 
 
-def correct(text):
-    """依台灣車牌格式（3 英文 + 4 數字，或 2 英文 + 4 數字等）校正混淆字。
-
-    找不到符合的格式就原樣回傳，不亂改。
-    """
-    s = normalize(text)
-    patterns = [(3, 4), (2, 4), (3, 3), (2, 3), (4, 3)]
-    candidates = []
-    for n_letters, n_digits in patterns:
-        if len(s) != n_letters + n_digits:
+def _pattern_candidates(s):
+    """回傳 [(fit, 校正後字串), ...]，fit 是原始字元符合位置類型的數量。"""
+    out = []
+    for idx, (n_first, n_second, first_is_letter) in enumerate(PATTERNS):
+        if len(s) != n_first + n_second:
             continue
-        # 原始字元本來就符合位置類型的越多，這個格式越可信
-        fit = sum(c.isalpha() for c in s[:n_letters]) + \
-            sum(c.isdigit() for c in s[n_letters:])
-        letters = "".join(LETTER_FIX.get(c, c) for c in s[:n_letters])
-        digits = "".join(DIGIT_FIX.get(c, c) for c in s[n_letters:])
-        if letters.isalpha() and digits.isdigit():
-            candidates.append((fit, "%s-%s" % (letters, digits)))
+        first, second = s[:n_first], s[n_first:]
+        if first_is_letter:
+            fit = sum(c.isalpha() for c in first) + \
+                sum(c.isdigit() for c in second)
+            first_fixed = "".join(LETTER_FIX.get(c, c) for c in first)
+            second_fixed = "".join(DIGIT_FIX.get(c, c) for c in second)
+            ok = first_fixed.isalpha() and second_fixed.isdigit()
+        else:
+            fit = sum(c.isdigit() for c in first) + \
+                sum(c.isalpha() for c in second)
+            first_fixed = "".join(DIGIT_FIX.get(c, c) for c in first)
+            second_fixed = "".join(LETTER_FIX.get(c, c) for c in second)
+            ok = first_fixed.isdigit() and second_fixed.isalpha()
+        if ok:
+            # 常見格式給一點優先權，避免罕見格式搶走同分結果
+            priority = (len(PATTERNS) - idx) * 0.01
+            out.append((fit + priority, "%s-%s" % (first_fixed, second_fixed)))
+    return out
+
+
+def correct(text):
+    """依台灣車牌格式校正混淆字，找不到符合的格式就原樣回傳，不亂改。"""
+    s = normalize(text)
+    candidates = _pattern_candidates(s)
     if candidates:
         return max(candidates)[1]
     return s
+
+
+def format_fit(text):
+    """原始字串與台灣車牌格式的吻合度（0 = 長度/格式完全不合）。"""
+    candidates = _pattern_candidates(normalize(text))
+    return max((fit for fit, _ in candidates), default=0.0)
+
+
+def join_segments(ocr_result):
+    """把 OCR 文字段落依 x 座標由左到右拼接，回傳 (文字, 加權平均信心)。
+
+    RapidOCR 回傳順序是偵測順序，不是閱讀順序，不排序會拼出錯序結果。
+    """
+    segments = sorted(ocr_result, key=lambda r: min(p[0] for p in r[0]))
+    text = "".join(r[1] for r in segments)
+    total_len = sum(len(r[1]) for r in segments) or 1
+    score = sum(r[2] * len(r[1]) for r in segments) / total_len
+    return text, score
+
+
+def _pad_white(img, pad):
+    return cv2.copyMakeBorder(img, pad, pad, pad, pad,
+                              cv2.BORDER_CONSTANT, value=(255, 255, 255))
+
+
+def ocr_variants(crop):
+    """產生幾種前處理版本讓 OCR 各跑一次，互補彼此漏讀的情況。"""
+    h = crop.shape[0]
+    pad = max(16, int(h * 0.35))
+    variants = [("pad", _pad_white(crop, pad))]
+
+    # 縮到固定高度 64 再加白邊：字元太大時文字偵測反而容易切段
+    if h != 64:
+        scale = 64 / h
+        resized = cv2.resize(crop, None, fx=scale, fy=scale,
+                             interpolation=cv2.INTER_CUBIC if scale > 1
+                             else cv2.INTER_AREA)
+        variants.append(("h64+pad", _pad_white(resized, 16)))
+
+    # Otsu 二值化：反光/陰影下有時比原圖穩
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_OTSU)
+    variants.append(("otsu+pad",
+                     _pad_white(cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR), pad)))
+    return variants
+
+
+def ocr_plate(ocr, crop):
+    """對車牌裁切圖跑多 variant OCR，挑最佳候選。
+
+    回傳 (raw, score, corrected, candidates)；
+    candidates 是 [(variant 名稱, raw, score, corrected), ...] 依好壞排序。
+    完全讀不到字時 raw 為空字串。
+    """
+    seen = {}
+    for name, variant in ocr_variants(crop):
+        result, _ = ocr(variant)
+        if not result:
+            continue
+        raw, score = join_segments(result)
+        key = normalize(raw)
+        if not key:
+            continue
+        if key not in seen or score > seen[key][2]:
+            seen[key] = (name, raw, score, correct(raw))
+        # 已讀出完整格式且信心夠高就不用再跑其他 variant，省時間
+        if len(key) in (6, 7) and format_fit(raw) >= len(key) and score >= 0.92:
+            break
+
+    def rank(candidate):
+        _, raw, score, corrected = candidate
+        # 格式吻合度優先（讀完整、位置類型對），OCR 信心次之
+        return format_fit(raw) * 2 + score + (0.5 if "-" in corrected else 0)
+
+    candidates = sorted(seen.values(), key=rank, reverse=True)
+    if not candidates:
+        return "", 0.0, "", []
+    _, raw, score, corrected = candidates[0]
+    return raw, score, corrected, candidates
 
 
 def main():
@@ -90,15 +202,13 @@ def main():
             crop_path = out_dir / ("%s_plate%d.jpg" % (Path(path).stem, i))
             cv2.imwrite(str(crop_path), crop)
 
-            # 放大 2 倍再 OCR，小字比較好讀
-            big = cv2.resize(crop, None, fx=2, fy=2,
-                             interpolation=cv2.INTER_CUBIC)
-            ocr_result, _ = ocr(big)
-            if ocr_result:
-                raw = "".join(r[1] for r in ocr_result)
-                score = sum(r[2] for r in ocr_result) / len(ocr_result)
+            raw, score, corrected, candidates = ocr_plate(ocr, crop)
+            if raw:
                 print("  框 %d (conf %.3f) OCR 原始: %s (%.2f) -> 校正: %s"
-                      % (i, conf, raw, score, correct(raw)))
+                      % (i, conf, raw, score, corrected))
+                for name, cand_raw, cand_score, cand_fixed in candidates[1:]:
+                    print("      其他候選 [%s] %s (%.2f) -> %s"
+                          % (name, cand_raw, cand_score, cand_fixed))
             else:
                 print("  框 %d (conf %.3f) OCR 讀不到字，裁切圖: %s"
                       % (i, conf, crop_path))
