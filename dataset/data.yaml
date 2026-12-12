@@ -1,0 +1,5 @@
+path: C:\Users\angel\Desktop\¨®µP¿ëÃÑ\dataset
+train: images/train
+val: images/val
+names:
+  0: plate
