@@ -155,11 +155,17 @@ test_extra 1,218 張（EZCon test + VRP test 留作額外檢查，不參與訓�
   失敗多為 OCR 層：開頭多讀字元、單字元混淆（M/N、W/R）、漏字；
   另有一例格式校正把正確讀數改錯（特殊格式不在假設清單內）。
 - 2026-12-12：多資料集重訓（v2）腳本完成：`prepare_multi.py` 合併 TLPD + EZCon + VRP，
-  `train.py --data/--name`、`read_plate.py`/`evaluate.py --weights` 供 A/B 比較。待本機下載合併後開訓。
+  `train.py --data/--name`、`read_plate.py`/`evaluate.py --weights` 供 A/B 比較。
+- 2026-12-12：`prepare_multi.py` 本機合併完成，數量與預期一致：
+  train 13,536（TLPD 2,578 + EZCon 3,017 + VRP 7,941）、val 454、test_extra 1,218。
+- 2026-12-13：v2 訓練開跑（`plate-detector-v2`，RTX 3080）。
+  Epoch 1/50：846 步、9.0 it/s、GPU 2.18G，loss box/cls/dfl = 1.018/0.905/1.123；
+  TLPD val precision 0.96、recall 0.989、mAP@0.5 0.993、mAP@0.5:0.95 0.804。
+  每 epoch 約 2 分鐘（含 val），50 epochs 約 1 小時 45 分，early stopping 可能提早結束。
 
 ## 待辦
 
-- [ ] 跑 `prepare_multi.py` 確認合併數量，開訓 v2（`plate-detector-v2`）
+- [x] 跑 `prepare_multi.py` 確認合併數量，開訓 v2（`plate-detector-v2`，訓練中）
 - [ ] v2 驗收：TLPD val mAP 不退步、夜間實拍框變緊、`evaluate.py --limit 50` 整牌正確率對照 70%
 - [ ] OCR 改善：開頭多讀字元的候選修剪、格式校正副作用，之後評估專門字元 recognizer
 - [ ] 更多實拍壓力測試：遠距離、斜角、夜間、機車牌；視結果補 CCPD 或自拍標註資料
