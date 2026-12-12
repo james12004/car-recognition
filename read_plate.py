@@ -14,6 +14,8 @@ OCR 注意事項（實測踩過的坑）：
 - 字元貼著裁切圖邊緣時，文字偵測容易漏段或切段；加白邊再 OCR 明顯較穩。
 - 不同縮放/二值化前處理各有勝負，所以跑多個 variant，
   再用「台灣車牌格式吻合度 + OCR 信心」挑最佳候選。
+- detector 框太鬆（夜間/反光等分布外場景）時裁切圖會混入車身字樣，
+  所以段落子集也當候選，避免徽章/logo 文字污染結果。
 """
 import re
 import sys
@@ -145,14 +147,24 @@ def ocr_plate(ocr, crop):
         result, _ = ocr(variant)
         if not result:
             continue
-        raw, score = join_segments(result)
-        key = normalize(raw)
-        if not key:
-            continue
-        if key not in seen or score > seen[key][2]:
-            seen[key] = (name, raw, score, correct(raw))
-        # 已讀出完整格式且信心夠高就不用再跑其他 variant，省時間
-        if len(key) in (6, 7) and format_fit(raw) >= len(key) and score >= 0.92:
+        # detector 框太鬆時裁切圖會混入車身字樣（如 A3 車型徽章、車廠 logo），
+        # OCR 會把那些也讀成段落。所以除了全部段落拼接，
+        # 也把每個連續段落子集當候選，讓格式吻合度去挑真正的車牌段。
+        segments = sorted(result, key=lambda r: min(p[0] for p in r[0]))
+        found_good = False
+        for i in range(len(segments)):
+            for j in range(i + 1, len(segments) + 1):
+                raw, score = join_segments(segments[i:j])
+                key = normalize(raw)
+                if not key:
+                    continue
+                if key not in seen or score > seen[key][2]:
+                    seen[key] = (name, raw, score, correct(raw))
+                # 已讀出完整格式且信心夠高就不用再跑其他 variant，省時間
+                if len(key) in (6, 7) and format_fit(raw) >= len(key) \
+                        and score >= 0.92:
+                    found_good = True
+        if found_good:
             break
 
     def rank(candidate):
@@ -206,7 +218,7 @@ def main():
             if raw:
                 print("  框 %d (conf %.3f) OCR 原始: %s (%.2f) -> 校正: %s"
                       % (i, conf, raw, score, corrected))
-                for name, cand_raw, cand_score, cand_fixed in candidates[1:]:
+                for name, cand_raw, cand_score, cand_fixed in candidates[1:5]:
                     print("      其他候選 [%s] %s (%.2f) -> %s"
                           % (name, cand_raw, cand_score, cand_fixed))
             else:
