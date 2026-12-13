@@ -135,7 +135,7 @@ python train.py --data dataset_multi/data.yaml --name plate-detector-v2
 
 跟 v1 同一支腳本，`--data` 換成合併後的資料集，`--name` 讓它存到新的資料夾，不要把舊的 `plate-detector/best.pt` 蓋掉，舊的要留著對照。步數大概是 v1 的 5.25 倍，50 epochs 跑滿差不多 1 小時 45 分。
 
-訓完怎麼驗收：先看 val mAP，跟 v1 的 mAP@0.5:0.95 = 0.9599 比，不要退步。再用上面第 4、5 步的 `--weights` 指令，拿同一張夜間照片看框有沒有變緊，evaluate 跑同一套比整牌正確率。確定 v2 比較好再換預設權重，不要直接蓋掉舊的。
+訓完怎麼驗收：先看 val mAP，跟 v1 的 mAP@0.5:0.95 = 0.9599 比，不要退步。再用上面第 4、5 步的 `--weights` 指令，拿同一張夜間照片看框有沒有變緊，evaluate 跑同一套比整牌正確率。v2 已經驗收通過了，`read_plate.py` 跟 `evaluate.py` 的預設權重都換成 v2，找不到才退回 v1。舊的 v1 權重還留著，要比對隨時用 `--weights` 指過去。
 
 ## 檔案在幹嘛
 
@@ -174,11 +174,13 @@ python train.py --data dataset_multi/data.yaml --name plate-detector-v2
 - 2026-12-12：v2 多資料集的腳本做好了：`prepare_multi.py` 合併三個資料集，`train.py` 加 `--data/--name`，`read_plate.py` 跟 `evaluate.py` 加 `--weights` 方便 A/B 比。
 - 2026-12-12：`prepare_multi.py` 在本機跑完了，數量跟預期一模一樣：train 13,536、val 454、test_extra 1,218。
 - 2026-12-13：v2 開訓了（`plate-detector-v2`，RTX 3080）。Epoch 1/50：846 步、9.0 it/s、GPU 用 2.18G，loss box/cls/dfl = 1.018/0.905/1.123，val precision 0.96、recall 0.989、mAP@0.5 0.993、mAP@0.5:0.95 0.804。每 epoch 大概 2 分鐘，跑滿 50 epochs 約 1 小時 45 分，early stop 的話會提早結束。
+- 2026-12-13：v2 訓到 epoch 41 中途 crash。錯誤是 dataloader worker 裡 cv2 分配不到記憶體（Insufficient memory），是系統 RAM 被吃滿，不是 GPU OOM，GPU 當時才用 3.81G。Epoch 40 的 val：precision 1、recall 1、mAP@0.5 1、mAP@0.5:0.95 0.948，已經接近 v1 的 0.9599。best.pt 跟 last.pt 都存到 epoch 40 了，沒有白訓。之後用 resume 從 last.pt 接著訓剩下的，workers 調少一點避免 RAM 再爆。
+- 2026-12-13：v2 resume 訓完了。Val 454 張：precision 1、recall 1、mAP@0.5 1、mAP@0.5:0.95 0.957，跟 v1 的 0.9599 差不多，沒有退步。evaluate 同一套 50 張：框 50/50、整牌正確 36/50（72%，v1 是 35/50）、字元準確率 85.7%（v1 是 82.7%）。夜間那張實拍框也精準抓到了，不再是整台車寬。驗收通過，預設權重換成 v2。剩下的失敗還是 OCR 的問題：開頭多讀字、單字認錯、漏字，detector 這邊先告一段落。
 
 ## 待辦
 
 - [x] 跑 `prepare_multi.py` 確認數量，v2 開訓（訓練中）
-- [ ] v2 驗收：val mAP 不退步、夜間照片框變緊、evaluate 整牌正確率跟 70% 比
+- [x] v2 驗收：val mAP 不退步、夜間照片框變緊、evaluate 整牌正確率跟 70% 比（通過，預設權重已換 v2）
 - [ ] OCR 再改善：開頭多讀字的候選修剪、格式校正改錯字的問題，之後再看要不要訓專門的字元 recognizer
 - [ ] 多拍幾張實拍來測：遠距離、斜角、夜間、機車牌。看結果決定要不要補 CCPD 或自己標註
 

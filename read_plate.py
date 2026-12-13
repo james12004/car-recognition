@@ -28,6 +28,7 @@ from rapidocr_onnxruntime import RapidOCR
 from ultralytics import YOLO
 
 WEIGHTS_CANDIDATES = [
+    "runs/detect/runs/plate-detector-v2/weights/best.pt",
     "runs/detect/runs/plate-detector/weights/best.pt",
     "runs/plate-detector/weights/best.pt",
 ]
@@ -184,7 +185,7 @@ def ocr_plate(ocr, crop):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--weights", default="",
-                        help="detector 權重路徑（預設用 plate-detector/best.pt）")
+                        help="detector 權重路徑（預設用 plate-detector-v2/best.pt，找不到才退回 v1）")
     parser.add_argument("photos", nargs="+", help="照片路徑")
     args = parser.parse_args()
 

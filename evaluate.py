@@ -24,6 +24,7 @@ from read_plate import normalize, ocr_plate
 
 ROOT = Path(__file__).parent
 WEIGHTS_CANDIDATES = [
+    "runs/detect/runs/plate-detector-v2/weights/best.pt",
     "runs/detect/runs/plate-detector/weights/best.pt",
     "runs/plate-detector/weights/best.pt",
 ]
@@ -63,7 +64,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--weights", default="",
-                        help="detector 權重路徑（預設用 plate-detector/best.pt）")
+                        help="detector 權重路徑（預設用 plate-detector-v2/best.pt，找不到才退回 v1）")
     args = parser.parse_args()
 
     if args.weights:
