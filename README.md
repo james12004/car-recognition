@@ -108,6 +108,14 @@ python evaluate.py --limit 50 --weights runs/detect/runs/plate-detector-v2/weigh
 
 測的還是同樣那 50 張，只是權重換 v2，數字直接跟 v1 的 70% 對照，看有沒有退步。
 
+### 6. 即時影像
+
+```
+python live.py
+```
+
+這行開即時模式，預設接一支 YouTube 直播先測。來源在 `live.py` 開頭 `SOURCE` 那幾行切換，想用哪個就把那行的 `#` 拿掉，其他行保持註解，webcam、影片檔、手機串流、RTSP 監視器、YouTube 直播都有範例行。YouTube 網址會先用 yt-dlp 換成真正的串流網址，用之前先跑 `python -m pip install yt-dlp`。畫面會即時畫框跟讀到的號碼，每次 OCR 讀到的字會印在終端、畫面左下角也會顯示最近 6 次，累積 3 票確認的車牌另外印一行，按 q 結束、s 存圖。路口 CCTV 是遠景，車牌太小讀不出號碼是正常的，那個只能測串流跟框有沒有在動；真的要讀號碼，攝影機要架在車牌夠大的距離。
+
 ## 多資料集重訓（v2）
 
 只用 TLPD 訓出來的模型，在同樣拍法的照片上框很緊，但夜間拍的、反光的，框就會鬆到幾乎整台車寬。TLPD 的照片條件太一致了，模型沒看過那種情況。所以 v2 多合兩個資料集進來一起訓：EZCon 台灣車牌（Hugging Face，3,353 張，頁面沒寫授權，自己本機練就好不要散布）跟 keremberke 的國外車牌 VRP（Hugging Face，8,823 張）。下載大概 440MB，存在 `multi_raw/`，中斷重跑會跳過下好的。
@@ -145,6 +153,7 @@ python train.py --data dataset_multi/data.yaml --name plate-detector-v2
 - `train.py`：訓練 detector，開跑前檢查 GPU，訓完印 mAP/precision/recall。`--data` 選資料集、`--name` 選輸出資料夾
 - `read_plate.py`：完整流程，框車牌 + OCR + 格式校正。候選有段落子集跟多一字的修剪，幾種前處理投票挑結果。`--weights` 選要用哪個權重
 - `evaluate.py`：量完整流程的準確率，失敗清單會標類型（多字/漏字/單字錯）跟其他候選。`--limit` 限制張數、`--weights` 選權重
+- `live.py`：即時影像模式，來源在檔案開頭 `SOURCE` 那幾行用註解切換（CCTV 串流/webcam/影片檔/手機/RTSP/YouTube 直播，YouTube 要先裝 yt-dlp）。detector 每幀跑，OCR 放背景執行緒節流讀，同一個框的結果投票，3 票確認印一行
 
 資料集、訓練輸出、權重檔都不進 repo（看 .gitignore），clone 下來之後跑 prepare + train 就能重建。
 
@@ -179,6 +188,8 @@ python train.py --data dataset_multi/data.yaml --name plate-detector-v2
 - 2026-12-13：v2 resume 訓完了。Val 454 張：precision 1、recall 1、mAP@0.5 1、mAP@0.5:0.95 0.957，跟 v1 的 0.9599 差不多，沒有退步。evaluate 同一套 50 張：框 50/50、整牌正確 36/50（72%，v1 是 35/50）、字元準確率 85.7%（v1 是 82.7%）。夜間那張實拍框也精準抓到了，不再是整台車寬。驗收通過，預設權重換成 v2。剩下的失敗還是 OCR 的問題：開頭多讀字、單字認錯、漏字，detector 這邊先告一段落。
 - 2026-12-16：OCR 候選邏輯改了，本機驗收通過。長度比合法格式多 1 時補刪開頭/刪結尾的修剪候選（排名扣分，正常結果優先）；拿掉第一種前處理讀好就停的 early exit，三種前處理都跑，同一結果的票數算進排名；evaluate 失敗清單加印類型、校正後結果跟其他候選。同權重同資料成對比較，evaluate 前 50 張：main 整牌 34/50、字元 80.9%，改完 38/50、字元 89.9%。完整 454 張：main 整牌 304/454（67.0%）、字元 82.8%，改完 323/454（71.1%）、字元 86.1%，detector 兩邊都 454/454。多對 19 張，修掉的大多是開頭多讀一字那類。剩下的失敗以單字錯（51）跟漏字（39）為主，還有格式清單沒有的組合會被校正改錯，像 H3T761、7637S7，之後再處理。
 
+- 2026-12-16：加了 `live.py` 即時模式。來源在檔案開頭用註解切換，預設先接 YouTube 直播測，國道 CCTV 公開串流（MJPEG）也有範例行，webcam、影片檔、手機串流、RTSP、YouTube 直播都有範例行（YouTube 用 yt-dlp 解析網址）。detector 每幀跑，OCR 放背景執行緒，同一個框每 0.5 秒最多讀一次、結果投票，3 票確認印一行，串流斷掉自動重連。雲端只驗了追蹤/投票邏輯（假 OCR），串流跟畫面要在本機測。CCTV 是遠景，車牌太小讀不出號碼正常，真的讀號碼要等接自己的攝影機、車牌夠大才行。
+
 ## 待辦
 
 - [x] 跑 `prepare_multi.py` 確認數量，v2 開訓（訓練中）
@@ -186,6 +197,7 @@ python train.py --data dataset_multi/data.yaml --name plate-detector-v2
 - [x] OCR 候選修剪跟前處理投票：完整 454 張整牌 304 -> 323，驗收通過
 - [ ] OCR 再改善：格式清單沒有的組合會被校正改錯（H3T761、7637S7 那類），單字錯跟漏字還是大宗，之後再看要不要訓專門的字元 recognizer
 - [ ] 多拍幾張實拍來測：遠距離、斜角、夜間、機車牌。看結果決定要不要補 CCPD 或自己標註
+- [ ] `live.py` 本機驗收：先接國道 CCTV 串流看框有沒有在動，再接 webcam/手機拍真的車牌看投票讀不讀得出來。最終想接自己的攝影機
 
 ## 維護規則
 
