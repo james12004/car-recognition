@@ -8,6 +8,10 @@
 其他行保持註解。也可以直接在指令後面給來源，不用改檔案：
     python live.py 0
     python live.py rtsp://192.168.1.10:554/stream1
+    python live.py "https://www.youtube.com/watch?v=直播影片ID"
+
+YouTube 直播網址會先用 yt-dlp 換成真正的串流網址再開，
+用之前先裝：python -m pip install yt-dlp
 
 畫面按 q 結束，按 s 存一張當下畫面到 detect_out/。
 
@@ -43,6 +47,7 @@ SOURCE = "https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=15771"  # 國道 CC
 # SOURCE = "video.mp4"  # 影片檔，換成自己的檔名
 # SOURCE = "http://192.168.1.20:8080/video"  # 手機 IP Webcam app，換成手機顯示的網址
 # SOURCE = "rtsp://帳號:密碼@192.168.1.10:554/stream1"  # 網路攝影機/監視器，換成自己的帳號密碼跟位址
+# SOURCE = "https://www.youtube.com/watch?v=直播影片ID"  # YouTube 直播，換成直播網址（要先 pip install yt-dlp）
 # ========================================================
 
 OCR_INTERVAL = 0.5     # 同一個框兩次 OCR 至少間隔幾秒
@@ -127,8 +132,41 @@ def ocr_worker(jobs, ocr):
             track.votes[corrected] += 1
 
 
+def resolve_source(source):
+    """YouTube 網址不是串流本身，要先用 yt-dlp 換成真正的串流網址。
+
+    其他來源（webcam 編號、影片檔、RTSP、MJPEG）原樣回傳。
+    YouTube 換出來的串流網址有時效，斷線重連時會再換一次。
+    """
+    if not isinstance(source, str):
+        return source
+    if "youtube.com/" not in source and "youtu.be/" not in source:
+        return source
+    try:
+        import yt_dlp
+    except ImportError:
+        print("用 YouTube 直播要先裝 yt-dlp：python -m pip install yt-dlp")
+        sys.exit(1)
+    print("解析 YouTube 直播網址...")
+    options = {
+        # 720p 就夠了，太高畫質只是吃頻寬跟推論時間
+        "format": "best[height<=720]/best",
+        "quiet": True,
+        "no_warnings": True,
+    }
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(source, download=False)
+    url = info.get("url")
+    if not url and info.get("formats"):
+        url = info["formats"][-1].get("url")
+    if not url:
+        print("解析不到串流網址，確認這是正在直播的網址。")
+        sys.exit(1)
+    return url
+
+
 def open_source(source):
-    cap = cv2.VideoCapture(source)
+    cap = cv2.VideoCapture(resolve_source(source))
     if isinstance(source, int):
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
