@@ -42,12 +42,12 @@ from ultralytics import YOLO
 from read_plate import WEIGHTS_CANDIDATES, ocr_plate
 
 # ===== 來源切換：把想用的那行 # 拿掉，其他行保持註解 =====
-SOURCE = "https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=15771"  # 國道 CCTV 即時影像（MJPEG），先拿來測串流；camera 編號可換
+# SOURCE = "https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=15771"  # 國道 CCTV 即時影像（MJPEG）；camera 編號可換
 # SOURCE = 0  # 電腦 webcam（第二台就改 1）
 # SOURCE = "video.mp4"  # 影片檔，換成自己的檔名
 # SOURCE = "http://192.168.1.20:8080/video"  # 手機 IP Webcam app，換成手機顯示的網址
 # SOURCE = "rtsp://帳號:密碼@192.168.1.10:554/stream1"  # 網路攝影機/監視器，換成自己的帳號密碼跟位址
-# SOURCE = "https://www.youtube.com/watch?v=直播影片ID"  # YouTube 直播，換成直播網址（要先 pip install yt-dlp）
+SOURCE = "https://www.youtube.com/watch?v=VrRggVHfaWg"  # YouTube 直播（要先 pip install yt-dlp）
 # ========================================================
 
 OCR_INTERVAL = 0.5     # 同一個框兩次 OCR 至少間隔幾秒
