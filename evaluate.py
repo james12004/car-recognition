@@ -14,6 +14,7 @@ import argparse
 import json
 import random
 import re
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -60,6 +61,22 @@ def ground_truth(path):
     return normalize(path.stem.split("(")[0])
 
 
+def failure_kind(gt, pred):
+    """失敗大概是哪一類，看校正後結果跟正確答案的長度和差異字數。
+
+    多字又漏字同時發生時會分到其中一類，這只是抓大方向，
+    細節看失敗清單裡的原始/校正/其他候選。
+    """
+    if not pred:
+        return "OCR 空"
+    if len(pred) > len(gt):
+        return "多字"
+    if len(pred) < len(gt):
+        return "漏字"
+    diff = sum(1 for a, b in zip(pred, gt) if a != b)
+    return "單字錯" if diff == 1 else "%d 字錯" % diff
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=0)
@@ -96,7 +113,7 @@ def main():
         img = cv2.imread(str(path))
         results = model.predict(img, conf=0.4, verbose=False)[0]
         if len(results.boxes) == 0:
-            failures.append((path.name, gt, "沒抓到框"))
+            failures.append((path.name, gt, "沒抓到框", "", "", []))
             continue
         n_detected += 1
         # 取 confidence 最高的一個框
@@ -105,23 +122,33 @@ def main():
         mx = int((x2 - x1) * 0.08)
         my = int((y2 - y1) * 0.08)
         crop = img[max(0, y1 - my):y2 + my, max(0, x1 - mx):x2 + mx]
-        raw, _score, corrected, _candidates = ocr_plate(ocr, crop)
+        raw, _score, corrected, candidates = ocr_plate(ocr, crop)
         pred = normalize(corrected)
         n_chars += len(gt)
         n_chars_ok += sum(1 for a, b in zip(pred, gt) if a == b)
         if pred == gt:
             n_exact += 1
         else:
-            failures.append((path.name, gt, raw or "OCR 空"))
+            failures.append((path.name, gt, failure_kind(gt, pred),
+                             raw, corrected, candidates))
 
     n = len(paths)
     print("\n=== 結果（%d 張）===" % n)
     print("detector 抓到框 : %d/%d (%.1f%%)" % (n_detected, n, 100 * n_detected / n))
     print("整牌完全正確    : %d/%d (%.1f%%)" % (n_exact, n, 100 * n_exact / n))
     print("字元準確率      : %.1f%%" % (100 * n_chars_ok / max(1, n_chars)))
-    print("\n失敗案例（前 30 筆）：檔名 | 正確 | OCR 原始")
-    for name, gt, raw in failures[:30]:
-        print("  %s | %s | %s" % (name, gt, raw))
+    if failures:
+        kinds = Counter(kind for _name, _gt, kind, *_rest in failures)
+        print("失敗類型        : %s"
+              % "、".join("%s %d" % item for item in kinds.most_common()))
+    print("\n失敗案例（前 30 筆）：檔名 | 正確 | 類型 | OCR 原始 -> 校正")
+    for name, gt, kind, raw, corrected, candidates in failures[:30]:
+        print("  %s | %s | %s | %s -> %s"
+              % (name, gt, kind, raw or "（空）", corrected or "（空）"))
+        for cand_name, cand_raw, cand_score, cand_fixed, votes \
+                in candidates[1:4]:
+            print("      其他候選 [%s] %s (%.2f, %d 票) -> %s"
+                  % (cand_name, cand_raw, cand_score, votes, cand_fixed))
     if len(failures) > 30:
         print("  ...共 %d 筆失敗" % len(failures))
 
