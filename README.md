@@ -4,12 +4,13 @@
 
 ```
 照片 -> YOLO11n 框車牌 -> 裁切（外擴 8%）-> 加白邊 / 幾種前處理都試
-     -> RapidOCR 讀字（段落照 x 排序，子集也當候選）-> 格式校正 -> ABC-1234
+     -> RapidOCR 讀字（段落照 x 排序，子集跟修剪都當候選，幾種前處理投票）
+     -> 格式校正 -> ABC-1234
 ```
 
 做兩段的意思是找位置跟讀字是兩件事，分開處理。裁下來的車牌佔滿畫面、大小固定，OCR 才好讀，直接拿整張照片去 OCR 只會讀到一堆雜訊。
 
-實測踩過的坑先寫在這，免得之後忘記：RapidOCR 回來的段落順序不是閱讀順序，拼起來之前要照 x 座標排好。字貼著裁切邊緣的時候很容易漏段，加白邊會穩一點。還有框太鬆的時候裁切圖會混進車身上的字，像車型徽章那種，所以段落子集也要當候選，用格式吻不吻合來挑哪段才是真的車牌。
+實測踩過的坑先寫在這，免得之後忘記：RapidOCR 回來的段落順序不是閱讀順序，拼起來之前要照 x 座標排好。字貼著裁切邊緣的時候很容易漏段，加白邊會穩一點。還有框太鬆的時候裁切圖會混進車身上的字，像車型徽章那種，所以段落子集也要當候選，用格式吻不吻合來挑哪段才是真的車牌。車牌邊框跟螺絲會被讀成開頭多一個字，黏在同一段裡子集救不了，所以長度多 1 的時候刪開頭/刪結尾的修剪候選也一起比，排名有扣分，正常讀對的不會被剪掉。幾種前處理要全部跑完投票，不能第一種讀出完整格式就停，高信心也可能是單字認錯，像 M 讀成 N。
 
 ## 怎麼跑
 
@@ -81,7 +82,7 @@ yolo train resume model=runs/detect/runs/plate-detector/weights/last.pt
 python read_plate.py 照片.jpg
 ```
 
-這行跑完整流程：框車牌、裁切、OCR 讀字、格式校正。終端會印 OCR 原始結果、校正後的、還有其他候選，標註圖跟裁切圖存在 `detect_out/`。
+這行跑完整流程：框車牌、裁切、OCR 讀字、格式校正。終端會印 OCR 原始結果、校正後的、還有其他候選，括號裡的票數是幾種前處理讀出同一結果。標註圖跟裁切圖存在 `detect_out/`。
 
 想用 v2 的權重測同一張照片就加 `--weights`：
 
@@ -97,7 +98,7 @@ python read_plate.py --weights runs/detect/runs/plate-detector-v2/weights/best.p
 python evaluate.py --limit 50
 ```
 
-這行拿 TLPD val 前 50 張跑完整流程，檔名就是正確答案，會印框抓到幾張、整牌全對幾張、字元準確率，還有失敗的案例。v1 的 baseline 是框 50/50、整牌正確 35/50（70%）。
+這行拿 TLPD val 前 50 張跑完整流程，檔名就是正確答案，會印框抓到幾張、整牌全對幾張、字元準確率、失敗類型統計，還有失敗的案例（正確答案、類型、OCR 原始、校正後、其他候選）。v1 的 baseline 是框 50/50、整牌正確 35/50（70%），v2 是 36/50（72%）、字元準確率 85.7%，改 OCR 之後跑同一套跟這兩個數字比。
 
 v2 跑同一套來比：
 
@@ -142,8 +143,8 @@ python train.py --data dataset_multi/data.yaml --name plate-detector-v2
 - `prepare_dataset.py`：下載 TLPD，標註轉 YOLO 格式，切 train/val，寫 data.yaml（相對路徑，中文路徑那個坑就是這樣避開的）
 - `prepare_multi.py`：TLPD + EZCon + VRP 合併成 `dataset_multi/`，val 還是 TLPD 的
 - `train.py`：訓練 detector，開跑前檢查 GPU，訓完印 mAP/precision/recall。`--data` 選資料集、`--name` 選輸出資料夾
-- `read_plate.py`：完整流程，框車牌 + OCR + 格式校正。`--weights` 選要用哪個權重
-- `evaluate.py`：量完整流程的準確率。`--limit` 限制張數、`--weights` 選權重
+- `read_plate.py`：完整流程，框車牌 + OCR + 格式校正。候選有段落子集跟多一字的修剪，幾種前處理投票挑結果。`--weights` 選要用哪個權重
+- `evaluate.py`：量完整流程的準確率，失敗清單會標類型（多字/漏字/單字錯）跟其他候選。`--limit` 限制張數、`--weights` 選權重
 
 資料集、訓練輸出、權重檔都不進 repo（看 .gitignore），clone 下來之後跑 prepare + train 就能重建。
 
@@ -176,12 +177,13 @@ python train.py --data dataset_multi/data.yaml --name plate-detector-v2
 - 2026-12-13：v2 開訓了（`plate-detector-v2`，RTX 3080）。Epoch 1/50：846 步、9.0 it/s、GPU 用 2.18G，loss box/cls/dfl = 1.018/0.905/1.123，val precision 0.96、recall 0.989、mAP@0.5 0.993、mAP@0.5:0.95 0.804。每 epoch 大概 2 分鐘，跑滿 50 epochs 約 1 小時 45 分，early stop 的話會提早結束。
 - 2026-12-13：v2 訓到 epoch 41 中途 crash。錯誤是 dataloader worker 裡 cv2 分配不到記憶體（Insufficient memory），是系統 RAM 被吃滿，不是 GPU OOM，GPU 當時才用 3.81G。Epoch 40 的 val：precision 1、recall 1、mAP@0.5 1、mAP@0.5:0.95 0.948，已經接近 v1 的 0.9599。best.pt 跟 last.pt 都存到 epoch 40 了，沒有白訓。之後用 resume 從 last.pt 接著訓剩下的，workers 調少一點避免 RAM 再爆。
 - 2026-12-13：v2 resume 訓完了。Val 454 張：precision 1、recall 1、mAP@0.5 1、mAP@0.5:0.95 0.957，跟 v1 的 0.9599 差不多，沒有退步。evaluate 同一套 50 張：框 50/50、整牌正確 36/50（72%，v1 是 35/50）、字元準確率 85.7%（v1 是 82.7%）。夜間那張實拍框也精準抓到了，不再是整台車寬。驗收通過，預設權重換成 v2。剩下的失敗還是 OCR 的問題：開頭多讀字、單字認錯、漏字，detector 這邊先告一段落。
+- 2026-12-16：OCR 候選邏輯改了，還沒在本機驗收。長度比合法格式多 1 時補刪開頭/刪結尾的修剪候選（排名扣分，正常結果優先）；拿掉第一種前處理讀好就停的 early exit，三種前處理都跑，同一結果的票數算進排名；evaluate 失敗清單加印類型、校正後結果跟其他候選。等本機跑 evaluate 同一套 50 張跟 36/50 比，有進步再跑完整 454 張，退步就不採用。
 
 ## 待辦
 
 - [x] 跑 `prepare_multi.py` 確認數量，v2 開訓（訓練中）
 - [x] v2 驗收：val mAP 不退步、夜間照片框變緊、evaluate 整牌正確率跟 70% 比（通過，預設權重已換 v2）
-- [ ] OCR 再改善：開頭多讀字的候選修剪、格式校正改錯字的問題，之後再看要不要訓專門的字元 recognizer
+- [ ] OCR 再改善：候選修剪跟前處理投票已做，等本機 evaluate 跟 36/50 比；格式校正改錯字的問題看失敗清單再決定，之後再看要不要訓專門的字元 recognizer
 - [ ] 多拍幾張實拍來測：遠距離、斜角、夜間、機車牌。看結果決定要不要補 CCPD 或自己標註
 
 ## 維護規則

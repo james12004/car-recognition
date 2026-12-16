@@ -14,9 +14,14 @@ OCR 注意事項（實測踩過的坑）：
   不然會讀出 EWA5 這種順序錯亂的結果（實際是 572-EWA）。
 - 字元貼著裁切圖邊緣時，文字偵測容易漏段或切段；加白邊再 OCR 明顯較穩。
 - 不同縮放/二值化前處理各有勝負，所以跑多個 variant，
-  再用「台灣車牌格式吻合度 + OCR 信心」挑最佳候選。
+  再用「台灣車牌格式吻合度 + OCR 信心 + variant 共識」挑最佳候選。
+  不要提早停：第一個 variant 高信心讀出完整格式也可能是單字認錯，
+  其他 variant 投的票要算進去才壓得過它。
 - detector 框太鬆（夜間/反光等分布外場景）時裁切圖會混入車身字樣，
   所以段落子集也當候選，避免徽章/logo 文字污染結果。
+- 車牌邊框/螺絲常被讀成開頭或結尾多一個字，黏在同一段裡時
+  段落子集救不了，所以長度比合法格式多 1 時，
+  刪開頭/刪結尾一字的修剪候選也一起比，帶 penalty 排名。
 """
 import argparse
 import re
@@ -138,14 +143,60 @@ def ocr_variants(crop):
     return variants
 
 
+# 修剪候選的排名扣分：未修剪的完整候選永遠優先，
+# 修剪只用來救多讀一字、長度不合格式的情況。
+TRIM_PENALTY = 1.0
+# 每多一個 variant 投同一結果加的分：壓得過單一 variant 的信心差，
+# 但壓不過格式吻合度差一整字（2 分），格式先驗還是最優先。
+VOTE_BONUS = 0.75
+
+
+def _trimmed_candidates(raw):
+    """多讀一字時的修剪候選，回傳 [(標籤, 修剪後字串), ...]。
+
+    只在長度比合法格式多 1（合法 5-7 字，所以讀到 6-8 字）時產生，
+    而且修剪後要能校正成合法格式才算候選，避免亂剪出假車牌。
+    """
+    s = normalize(raw)
+    if len(s) not in (6, 7, 8):
+        return []
+    out = []
+    for label, trimmed in (("trim-head", s[1:]), ("trim-tail", s[:-1])):
+        if "-" in correct(trimmed):
+            out.append((label, trimmed))
+    return out
+
+
 def ocr_plate(ocr, crop):
     """對車牌裁切圖跑多 variant OCR，挑最佳候選。
 
     回傳 (raw, score, corrected, candidates)；
-    candidates 是 [(variant 名稱, raw, score, corrected), ...] 依好壞排序。
+    candidates 是 [(variant 名稱, raw, score, corrected, 票數), ...]
+    依好壞排序，票數是幾個 variant 讀出同一校正結果。
     完全讀不到字時 raw 為空字串。
     """
+    # key 用校正後結果：不同 variant 讀法略有差異但校正成同一車牌時，
+    # 算同一候選的票。校正不出合法格式的用原始字串當 key。
     seen = {}
+
+    def add(name, raw, score, penalty=0.0):
+        if not normalize(raw):
+            return
+        corrected = correct(raw)
+        key = normalize(corrected)
+        entry = seen.get(key)
+        if entry is None:
+            seen[key] = {"name": name, "raw": raw, "score": score,
+                         "corrected": corrected, "penalty": penalty,
+                         "variants": {name.split("+trim-")[0]}}
+            return
+        entry["variants"].add(name.split("+trim-")[0])
+        # 代表候選留 penalty 低的；同 penalty 留信心高的
+        if penalty < entry["penalty"] or \
+                (penalty == entry["penalty"] and score > entry["score"]):
+            entry.update(name=name, raw=raw, score=score,
+                         corrected=corrected, penalty=penalty)
+
     for name, variant in ocr_variants(crop):
         result, _ = ocr(variant)
         if not result:
@@ -154,31 +205,28 @@ def ocr_plate(ocr, crop):
         # OCR 會把那些也讀成段落。所以除了全部段落拼接，
         # 也把每個連續段落子集當候選，讓格式吻合度去挑真正的車牌段。
         segments = sorted(result, key=lambda r: min(p[0] for p in r[0]))
-        found_good = False
         for i in range(len(segments)):
             for j in range(i + 1, len(segments) + 1):
                 raw, score = join_segments(segments[i:j])
-                key = normalize(raw)
-                if not key:
-                    continue
-                if key not in seen or score > seen[key][2]:
-                    seen[key] = (name, raw, score, correct(raw))
-                # 已讀出完整格式且信心夠高就不用再跑其他 variant，省時間
-                if len(key) in (6, 7) and format_fit(raw) >= len(key) \
-                        and score >= 0.92:
-                    found_good = True
-        if found_good:
-            break
+                add(name, raw, score)
+                # 多讀的字黏在同一段裡時子集救不了，補修剪候選
+                for label, trimmed in _trimmed_candidates(raw):
+                    add("%s+%s" % (name, label), trimmed, score,
+                        penalty=TRIM_PENALTY)
 
-    def rank(candidate):
-        _, raw, score, corrected = candidate
-        # 格式吻合度優先（讀完整、位置類型對），OCR 信心次之
-        return format_fit(raw) * 2 + score + (0.5 if "-" in corrected else 0)
+    def rank(entry):
+        # 格式吻合度優先（讀完整、位置類型對），共識票數次之，OCR 信心最後
+        return format_fit(entry["raw"]) * 2 + entry["score"] \
+            + (0.5 if "-" in entry["corrected"] else 0) \
+            + VOTE_BONUS * (len(entry["variants"]) - 1) \
+            - entry["penalty"]
 
-    candidates = sorted(seen.values(), key=rank, reverse=True)
+    entries = sorted(seen.values(), key=rank, reverse=True)
+    candidates = [(e["name"], e["raw"], e["score"], e["corrected"],
+                   len(e["variants"])) for e in entries]
     if not candidates:
         return "", 0.0, "", []
-    _, raw, score, corrected = candidates[0]
+    _, raw, score, corrected, _votes = candidates[0]
     return raw, score, corrected, candidates
 
 
@@ -228,11 +276,12 @@ def main():
 
             raw, score, corrected, candidates = ocr_plate(ocr, crop)
             if raw:
-                print("  框 %d (conf %.3f) OCR 原始: %s (%.2f) -> 校正: %s"
-                      % (i, conf, raw, score, corrected))
-                for name, cand_raw, cand_score, cand_fixed in candidates[1:5]:
-                    print("      其他候選 [%s] %s (%.2f) -> %s"
-                          % (name, cand_raw, cand_score, cand_fixed))
+                print("  框 %d (conf %.3f) OCR 原始: %s (%.2f, %d 票) -> 校正: %s"
+                      % (i, conf, raw, score, candidates[0][4], corrected))
+                for name, cand_raw, cand_score, cand_fixed, votes \
+                        in candidates[1:5]:
+                    print("      其他候選 [%s] %s (%.2f, %d 票) -> %s"
+                          % (name, cand_raw, cand_score, votes, cand_fixed))
             else:
                 print("  框 %d (conf %.3f) OCR 讀不到字，裁切圖: %s"
                       % (i, conf, crop_path))
