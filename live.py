@@ -14,6 +14,7 @@ YouTube 直播網址會先用 yt-dlp 換成真正的串流網址再開，
 用之前先裝：python -m pip install yt-dlp
 
 畫面按 q 結束，按 s 存一張當下畫面到 detect_out/。
+每次 OCR 讀到的字會印在終端，畫面左下角也會顯示最近 6 次。
 
 做法：
 - detector 每幀跑，框即時跟著車牌。
@@ -31,7 +32,7 @@ import queue
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime
 from pathlib import Path
 
@@ -115,21 +116,45 @@ def match_tracks(tracks, boxes, now):
     return result
 
 
-def ocr_worker(jobs, ocr):
-    """背景跑 OCR：jobs 裡是 (track, crop)，讀完把票投進 track。"""
+def ocr_worker(jobs, results, ocr):
+    """背景跑 OCR：jobs 裡是 (track, crop)，讀完把票投進 track，
+    結果丟進 results 給主執行緒印終端跟畫左下角。"""
     while True:
         item = jobs.get()
         if item is None:
             return
         track, crop = item
         try:
-            _raw, _score, corrected, _cands = ocr_plate(ocr, crop)
+            raw, score, corrected, _cands = ocr_plate(ocr, crop)
         except Exception as exc:  # OCR 偶爾會因裁切太小出錯，不要讓執行緒死掉
             print("OCR 出錯（跳過這一幀）:", exc)
             continue
         # 只投格式合法的結果，亂讀的不要污染投票
         if corrected and "-" in corrected:
             track.votes[corrected] += 1
+        if raw:
+            results.put((track.id, raw, score, corrected))
+
+
+def draw_recent(frame, recent):
+    """左下角顯示最近幾次 OCR 讀到的字，半透明黑底白字。"""
+    if not recent:
+        return
+    lines = list(recent)
+    font, scale, thick = cv2.FONT_HERSHEY_SIMPLEX, 0.65, 2
+    widths = [cv2.getTextSize(t, font, scale, thick)[0][0] for t in lines]
+    line_h = 28
+    box_w = max(widths) + 20
+    box_h = line_h * len(lines) + 14
+    x0, y1 = 10, frame.shape[0] - 10
+    y0 = y1 - box_h
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (x0, y0), (x0 + box_w, y1), (0, 0, 0), -1)
+    cv2.addWeighted(overlay, 0.55, frame, 0.45, 0, frame)
+    for i, text in enumerate(lines):
+        y = y0 + 24 + i * line_h
+        cv2.putText(frame, text, (x0 + 10, y), font, scale,
+                    (255, 255, 255), thick)
 
 
 def resolve_source(source):
@@ -203,7 +228,9 @@ def main():
     model = YOLO(weights)
     ocr = RapidOCR()
     jobs = queue.Queue(maxsize=8)
-    worker = threading.Thread(target=ocr_worker, args=(jobs, ocr), daemon=True)
+    results_q = queue.Queue()
+    worker = threading.Thread(target=ocr_worker,
+                              args=(jobs, results_q, ocr), daemon=True)
     worker.start()
 
     is_file = isinstance(source, str) and not source.startswith(
@@ -216,6 +243,7 @@ def main():
     print("開始讀取，畫面按 q 結束、s 存圖。")
 
     tracks = []
+    recent = deque(maxlen=6)  # 左下角顯示的最近 OCR 結果
     fps_count, fps_time, fps = 0, time.time(), 0.0
     fail_count = 0
     try:
@@ -242,6 +270,18 @@ def main():
                 x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
                 boxes.append((x1, y1, x2, y2))
             current = match_tracks(tracks, boxes, now)
+
+            # 把背景 OCR 的結果印到終端，同時留一份畫在左下角
+            while True:
+                try:
+                    track_id, raw, score, corrected = results_q.get_nowait()
+                except queue.Empty:
+                    break
+                stamp = datetime.now().strftime("%H:%M:%S")
+                print("[%s] #%d OCR %s (%.2f) -> %s"
+                      % (stamp, track_id, raw, score, corrected or "-"))
+                text = "%s #%d %s -> %s" % (stamp, track_id, raw, corrected or "-")
+                recent.append(text.encode("ascii", "ignore").decode())
 
             for track in current:
                 x1, y1, x2, y2 = track.box
@@ -279,6 +319,7 @@ def main():
             if now - fps_time >= 1.0:
                 fps = fps_count / (now - fps_time)
                 fps_count, fps_time = 0, now
+            draw_recent(frame, recent)
             cv2.putText(frame, "%.0f fps  q: quit  s: save" % fps, (10, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
             cv2.imshow("plate live", frame)

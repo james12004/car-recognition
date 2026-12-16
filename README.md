@@ -114,7 +114,7 @@ python evaluate.py --limit 50 --weights runs/detect/runs/plate-detector-v2/weigh
 python live.py
 ```
 
-這行開即時模式，預設接一支 YouTube 直播先測。來源在 `live.py` 開頭 `SOURCE` 那幾行切換，想用哪個就把那行的 `#` 拿掉，其他行保持註解，webcam、影片檔、手機串流、RTSP 監視器、YouTube 直播都有範例行。YouTube 網址會先用 yt-dlp 換成真正的串流網址，用之前先跑 `python -m pip install yt-dlp`。畫面會即時畫框跟讀到的號碼，累積 3 票確認的車牌會印在終端，按 q 結束、s 存圖。路口 CCTV 是遠景，車牌太小讀不出號碼是正常的，那個只能測串流跟框有沒有在動；真的要讀號碼，攝影機要架在車牌夠大的距離。
+這行開即時模式，預設接一支 YouTube 直播先測。來源在 `live.py` 開頭 `SOURCE` 那幾行切換，想用哪個就把那行的 `#` 拿掉，其他行保持註解，webcam、影片檔、手機串流、RTSP 監視器、YouTube 直播都有範例行。YouTube 網址會先用 yt-dlp 換成真正的串流網址，用之前先跑 `python -m pip install yt-dlp`。畫面會即時畫框跟讀到的號碼，每次 OCR 讀到的字會印在終端、畫面左下角也會顯示最近 6 次，累積 3 票確認的車牌另外印一行，按 q 結束、s 存圖。路口 CCTV 是遠景，車牌太小讀不出號碼是正常的，那個只能測串流跟框有沒有在動；真的要讀號碼，攝影機要架在車牌夠大的距離。
 
 ## 多資料集重訓（v2）
 
