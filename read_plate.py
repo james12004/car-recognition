@@ -44,17 +44,21 @@ LETTER_FIX = {"0": "O", "1": "I", "8": "B", "5": "S", "2": "Z",
 DIGIT_FIX = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1",
              "Z": "2", "S": "5", "B": "8", "G": "6", "A": "4", "T": "7"}
 
-# 台灣車牌格式：(前段字數, 後段字數, 前段是否英文)
-# 汽車 ABC-1234 / AB-1234；機車 ABC-1234 / ABC-123 / 123-ABC 等。
+# 台灣車牌格式：(前段字數, 後段字數, 前段類型, 後段類型)
+# 類型 L=全英文、D=全數字、M=英數混合（至少一碼英文）、
+# M2=混合但第一碼是英文（後段短編碼區的規則，數英結尾沒發過）。
+# 七代車牌短編碼區不全是英文：英數-數數數數、數英-數數數數、
+# 數數數數-英數都真的有發過，只列全英文會把讀對的改錯，
+# 像 5B-2993、7637-S7、H3T-761。
 # 只列真實存在的格式，格式先驗才不會把多讀的字元也當合理結果。
 PATTERNS = [
-    (3, 4, True),    # ABC-1234
-    (2, 4, True),    # AB-1234
-    (3, 3, True),    # ABC-123
-    (3, 3, False),   # 123-ABC
-    (2, 3, True),    # AB-123
-    (3, 2, False),   # 123-AB
-    (4, 2, False),   # 1234-AB
+    (3, 4, "L", "D"),    # ABC-1234
+    (2, 4, "M", "D"),    # AB-1234 / A1-1234 / 1A-1234
+    (3, 3, "M", "D"),    # ABC-123 / H3T-761
+    (3, 3, "D", "M2"),   # 123-ABC / 123-A1C
+    (2, 3, "M", "D"),    # AB-123 / A1-123
+    (3, 2, "D", "M2"),   # 123-AB / 123-A1
+    (4, 2, "D", "M2"),   # 1234-AB / 7637-S7
 ]
 
 
@@ -63,29 +67,47 @@ def normalize(raw):
     return re.sub(r"[^A-Za-z0-9]", "", raw).upper()
 
 
+def _block(block, kind):
+    """檢查一個編碼區合不合類型，回傳 (fit, 校正後字串) 或 None。
+
+    fit 是原始字元符合位置類型的數量。混合區英數都接受，
+    原樣保留不校正——那個位置本來就可能是英文也可能是數字，
+    亂改反而把讀對的改錯。混合區至少要有一碼英文，
+    全數字的不算（租賃車那種全數字例外先不管）。
+    """
+    if kind == "L":
+        fixed = "".join(LETTER_FIX.get(c, c) for c in block)
+        if not fixed.isalpha():
+            return None
+        return sum(c.isalpha() for c in block), fixed
+    if kind == "D":
+        fixed = "".join(DIGIT_FIX.get(c, c) for c in block)
+        if not fixed.isdigit():
+            return None
+        return sum(c.isdigit() for c in block), fixed
+    if kind == "M":
+        if not any(c.isalpha() for c in block):
+            return None
+        return len(block), block
+    # M2：第一碼英文，其餘英數都可
+    if not block[0].isalpha():
+        return None
+    return len(block), block
+
+
 def _pattern_candidates(s):
     """回傳 [(fit, 校正後字串), ...]，fit 是原始字元符合位置類型的數量。"""
     out = []
-    for idx, (n_first, n_second, first_is_letter) in enumerate(PATTERNS):
+    for idx, (n_first, n_second, kind_first, kind_second) in enumerate(PATTERNS):
         if len(s) != n_first + n_second:
             continue
-        first, second = s[:n_first], s[n_first:]
-        if first_is_letter:
-            fit = sum(c.isalpha() for c in first) + \
-                sum(c.isdigit() for c in second)
-            first_fixed = "".join(LETTER_FIX.get(c, c) for c in first)
-            second_fixed = "".join(DIGIT_FIX.get(c, c) for c in second)
-            ok = first_fixed.isalpha() and second_fixed.isdigit()
-        else:
-            fit = sum(c.isdigit() for c in first) + \
-                sum(c.isalpha() for c in second)
-            first_fixed = "".join(DIGIT_FIX.get(c, c) for c in first)
-            second_fixed = "".join(LETTER_FIX.get(c, c) for c in second)
-            ok = first_fixed.isdigit() and second_fixed.isalpha()
-        if ok:
+        first = _block(s[:n_first], kind_first)
+        second = _block(s[n_first:], kind_second)
+        if first and second:
             # 常見格式給一點優先權，避免罕見格式搶走同分結果
             priority = (len(PATTERNS) - idx) * 0.01
-            out.append((fit + priority, "%s-%s" % (first_fixed, second_fixed)))
+            out.append((first[0] + second[0] + priority,
+                        "%s-%s" % (first[1], second[1])))
     return out
 
 
